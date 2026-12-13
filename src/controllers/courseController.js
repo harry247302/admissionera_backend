@@ -148,6 +148,57 @@ const getCourseById = async (req, res) => {
     ) AS faqs,
 
 
+LEFT JOIN LATERAL (
+    SELECT
+        jsonb_agg(
+            jsonb_build_object(
+                'id', sct.id,
+                'title', sct.title,
+                'sort_order', sct.sort_order,
+
+                -- Foreign keys
+                'specialization_uuid', sct.specialization_uuid,
+                'course_id', sct.course_id,
+                'counsellor_id', sct.counsellor_id,
+                'blog_id', sct.blog_id,
+                'university_uuid', sct.university_uuid,
+                'course_fees_uuid', sct.course_fees_uuid,
+
+                'created_at', sct.created_at,
+                'updated_at', sct.updated_at,
+
+                -- Nested rows
+                'rows',
+                COALESCE(
+                    (
+                        SELECT jsonb_agg(
+                            jsonb_build_object(
+                                'id', scr.id,
+                                'table_id', scr.table_id,
+                                'label', scr.label,
+                                'content', scr.content,
+                                'sort_order', scr.sort_order,
+                                'counsellor_id', scr.counsellor_id,
+                                'created_at', scr.created_at,
+                                'updated_at', scr.updated_at
+                            )
+                            ORDER BY scr.sort_order ASC
+                        )
+                        FROM specialization_content_rows scr
+                        WHERE scr.table_id = sct.id
+                    ),
+                    '[]'::jsonb
+                )
+            )
+            ORDER BY sct.sort_order ASC
+        ) AS specialization_content_tables
+
+    FROM specialization_content_tables sct
+
+    WHERE sct.course_id = c.uuid
+
+) sct_data ON true
+
     /* =========================
        COURSE CONTENT PARAGRAPHS
        ========================= */
