@@ -31,6 +31,7 @@ const createCourse = async (req, res) => {
   try {
     const {
       name,
+      duration,
       degree,
       level,
       code,
@@ -56,11 +57,11 @@ const createCourse = async (req, res) => {
       INSERT INTO courses (
         name, degree, level, code,
       
-        currency, department, study_mode, attendance_mode, language, is_active
+        currency, department, study_mode, attendance_mode, language, is_active, duration
       )
       VALUES (
        
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
       )
       RETURNING *
       `,
@@ -77,6 +78,7 @@ const createCourse = async (req, res) => {
         attendance_mode || null,
         language || null,
         status ? status === 'ACTIVE' : is_active !== undefined ? is_active : true,
+        duration || null,
       ]
     );
 
@@ -108,236 +110,217 @@ const createCourse = async (req, res) => {
   }
 };
 
+
 const getCourseById = async (req, res) => {
   try {
     const { uuid } = req.params;
 
-    if (!uuid) {
+    if (!uuid || !uuid.trim()) {
       return res.status(400).json({
         success: false,
         message: "Course UUID is required",
       });
     }
 
-    const result = await pool.query(
-      `
+    const query = `
       SELECT
-    c.*,
+        c.*,
 
-    /* =========================
-       FAQs
-       ========================= */
-    COALESCE(
-        (
+        /* =========================
+           FAQs
+        ========================= */
+        COALESCE(
+          (
             SELECT jsonb_agg(
-                jsonb_build_object(
-                    'id', faq.id,
-                    'question', faq.question,
-                    'answer', faq.answer,
-                    'display', faq.display,
-                    'is_active', faq.is_active,
-                    'created_at', faq.created_at,
-                    'updated_at', faq.updated_at
-                )
-                ORDER BY faq.created_at
+              jsonb_build_object(
+                'id', faq.id,
+                'question', faq.question,
+                'answer', faq.answer,
+                'display', faq.display,
+                'is_active', faq.is_active,
+                'created_at', faq.created_at,
+                'updated_at', faq.updated_at
+              )
+              ORDER BY faq.created_at
             )
             FROM universities_faqs faq
             WHERE faq.course_uuid = c.uuid
-        ),
-        '[]'::jsonb
-    ) AS faqs,
+          ),
+          '[]'::jsonb
+        ) AS faqs,
 
-
-LEFT JOIN LATERAL (
-    SELECT
-        jsonb_agg(
-            jsonb_build_object(
-                'id', sct.id,
-                'title', sct.title,
-                'sort_order', sct.sort_order,
-
-                -- Foreign keys
-                'specialization_uuid', sct.specialization_uuid,
-                'course_id', sct.course_id,
-                'counsellor_id', sct.counsellor_id,
-                'blog_id', sct.blog_id,
-                'university_uuid', sct.university_uuid,
-                'course_fees_uuid', sct.course_fees_uuid,
-
-                'created_at', sct.created_at,
-                'updated_at', sct.updated_at,
-
-                -- Nested rows
-                'rows',
-                COALESCE(
-                    (
-                        SELECT jsonb_agg(
-                            jsonb_build_object(
-                                'id', scr.id,
-                                'table_id', scr.table_id,
-                                'label', scr.label,
-                                'content', scr.content,
-                                'sort_order', scr.sort_order,
-                                'counsellor_id', scr.counsellor_id,
-                                'created_at', scr.created_at,
-                                'updated_at', scr.updated_at
-                            )
-                            ORDER BY scr.sort_order ASC
-                        )
-                        FROM specialization_content_rows scr
-                        WHERE scr.table_id = sct.id
-                    ),
-                    '[]'::jsonb
-                )
-            )
-            ORDER BY sct.sort_order ASC
-        ) AS specialization_content_tables
-
-    FROM specialization_content_tables sct
-
-    WHERE sct.course_id = c.uuid
-
-) sct_data ON true
-
-    /* =========================
-       COURSE CONTENT PARAGRAPHS
-       ========================= */
-    COALESCE(
-        (
+        /* =========================
+           UNIVERSITIES
+        ========================= */
+        COALESCE(
+          (
             SELECT jsonb_agg(
-                jsonb_build_object(
-                    'id', scp.id,
-                    'title', scp.title,
-                    'content', scp.content,
-                    'sort_order', scp.sort_order,
-                    'created_at', scp.created_at,
-                    'updated_at', scp.updated_at
-                )
-                ORDER BY scp.sort_order
+              jsonb_build_object(
+                'uuid', u.uuid,
+                'name', u.name,
+                'short_name', u.short_name,
+                'code', u.code,
+                'logo', u.logo,
+                'is_active', u.is_active
+              )
+              ORDER BY u.name
+            )
+            FROM universities u
+            WHERE u.uuid IN (
+              SELECT DISTINCT cf.university_id
+              FROM course_fees cf
+              WHERE cf.course_id = c.uuid
+            )
+            AND u.is_deleted = false
+            AND u.is_active = true
+          ),
+          '[]'::jsonb
+        ) AS universities,
+
+        /* =========================
+           COURSE CONTENT PARAGRAPHS
+        ========================= */
+        COALESCE(
+          (
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'id', scp.id,
+                'title', scp.title,
+                'content', scp.content,
+                'sort_order', scp.sort_order,
+                'created_at', scp.created_at,
+                'updated_at', scp.updated_at
+              )
+              ORDER BY scp.sort_order
             )
             FROM course_content_paragraphs scp
             WHERE scp.course_id = c.uuid
-        ),
-        '[]'::jsonb
-    ) AS course_content_paragraphs,
+          ),
+          '[]'::jsonb
+        ) AS course_content_paragraphs,
 
-
-    /* =========================
-       SPECIALIZATIONS
-       ========================= */
-    COALESCE(
-        (
-            SELECT jsonb_agg(
-                jsonb_build_object(
-
-                    'id', s.id,
-                    'uuid', s.uuid,
-                    'name', s.name,
-                    'slug', s.slug,
-                    'code', s.code,
-                    'short_name', s.short_name,
-                    'description', s.description
-                )
-                ORDER BY s.name
-            )
-
-            FROM specializations s
-
-            WHERE s.uuid IN (
-                SELECT cs.specialization_uuid
-                FROM course_specializations cs
-                WHERE cs.course_uuid = c.uuid
-                UNION
-                SELECT cf.specialization_id
-                FROM course_fees cf
-                WHERE cf.course_id = c.uuid
-                UNION
-                SELECT p.specialization_uuid
-                FROM specialization_content_paragraphs p
-                WHERE p.course_id = c.uuid
-                UNION
-                SELECT t.specialization_uuid
-                FROM specialization_content_tables t
-                WHERE t.course_id = c.uuid
-                  AND t.specialization_uuid IS NOT NULL
-            )
-              AND s.is_deleted = false
-              AND s.is_active = true
-        ),
-        '[]'::jsonb
-    ) AS specializations,
-
-
-    /* =========================
-       COURSE SPECIALIZATION TABLES
-       ========================= */
-    COALESCE(
-        sct_data.specialization_content_tables,
-        '[]'::jsonb
-    ) AS specialization_content_tables
-
-
-FROM courses c
-
-
-/* =========================
-   COURSE LEVEL TABLES
-   ========================= */
-LEFT JOIN LATERAL (
-    SELECT
-        jsonb_agg(
-            jsonb_build_object(
-                'id', sct.id,
-                'title', sct.title,
-                'sort_order', sct.sort_order,
-                'specialization_uuid', sct.specialization_uuid,
-                'course_id', sct.course_id,
-                'created_at', sct.created_at,
-                'updated_at', sct.updated_at,
-
-                'rows',
-                COALESCE(
-                    (
-                        SELECT jsonb_agg(
-                            jsonb_build_object(
-                                'id', scr.id,
-                                'label', scr.label,
-                                'content', scr.content,
-                                'sort_order', scr.sort_order
-                            )
-                            ORDER BY scr.sort_order
-                        )
-                        FROM specialization_content_rows scr
-                        WHERE scr.table_id = sct.id
-                    ),
-                    '[]'::jsonb
-                )
-            )
-            ORDER BY sct.sort_order
+        /* =========================
+        SPECIALIZATIONS
+        ========================= */
+     COALESCE(
+         (
+             SELECT jsonb_agg(
+                 jsonb_build_object(
+                     'id', s.id,
+                     'uuid', s.uuid,
+                     'name', s.name,
+                     'slug', s.slug,
+                     'code', s.code,
+                     'short_name', s.short_name,
+                     'description', s.description,
+     
+                     /* NUMBER OF UNIVERSITIES */
+                     'university_count', (
+                         SELECT COUNT(DISTINCT cf.university_id)
+                         FROM course_fees cf
+                         INNER JOIN universities u
+                             ON u.uuid = cf.university_id
+                         WHERE cf.course_id = c.uuid
+                           AND cf.specialization_id = s.uuid
+                           AND u.is_deleted = false
+                           AND u.is_active = true
+                     )
+                 )
+                 ORDER BY s.name
+             )
+             FROM specializations s
+             WHERE s.uuid IN (
+                 SELECT cs.specialization_uuid
+                 FROM course_specializations cs
+                 WHERE cs.course_uuid = c.uuid
+     
+                 UNION
+     
+                 SELECT cf.specialization_id
+                 FROM course_fees cf
+                 WHERE cf.course_id = c.uuid
+     
+                 UNION
+     
+                 SELECT p.specialization_uuid
+                 FROM specialization_content_paragraphs p
+                 WHERE p.course_id = c.uuid
+     
+                 UNION
+     
+                 SELECT t.specialization_uuid
+                 FROM specialization_content_tables t
+                 WHERE t.course_id = c.uuid
+                   AND t.specialization_uuid IS NOT NULL
+             )
+             AND s.is_deleted = false
+             AND s.is_active = true
+         ),
+         '[]'::jsonb
+     ) AS specializations,
+     
+        /* =========================
+           SPECIALIZATION CONTENT TABLES
+        ========================= */
+        COALESCE(
+          sct_data.specialization_content_tables,
+          '[]'::jsonb
         ) AS specialization_content_tables
 
-    FROM specialization_content_tables sct
+      FROM courses c
 
-    WHERE sct.course_id = c.uuid
+      /* =========================
+         TABLES WITH NESTED ROWS
+      ========================= */
+      LEFT JOIN LATERAL (
+        SELECT
+          jsonb_agg(
+            jsonb_build_object(
+              'id', sct.id,
+              'title', sct.title,
+              'sort_order', sct.sort_order,
+              'specialization_uuid', sct.specialization_uuid,
+              'course_id', sct.course_id,
+              'created_at', sct.created_at,
+              'updated_at', sct.updated_at,
 
-) sct_data ON true
+              'rows',
+              COALESCE(
+                (
+                  SELECT jsonb_agg(
+                    jsonb_build_object(
+                      'id', scr.id,
+                      'label', scr.label,
+                      'content', scr.content,
+                      'sort_order', scr.sort_order
+                    )
+                    ORDER BY scr.sort_order
+                  )
+                  FROM specialization_content_rows scr
+                  WHERE scr.table_id = sct.id
+                ),
+                '[]'::jsonb
+              )
+            )
+            ORDER BY sct.sort_order
+          ) AS specialization_content_tables
 
+        FROM specialization_content_tables sct
+        WHERE sct.course_id = c.uuid
 
-/* =========================
-   FETCH ONLY ONE COURSE
-   ========================= */
-WHERE c.uuid = $1
-  AND c.is_deleted = false
+      ) sct_data ON true
 
-LIMIT 1;
-      `,
-      [uuid]
-    );
+      WHERE c.uuid = $1
+        AND c.is_deleted = false
 
+      LIMIT 1;
+    `;
+
+    const result = await pool.query(query, [uuid.trim()]);
 
     /* =========================
        COURSE NOT FOUND
-       ========================= */
+    ========================= */
     if (result.rows.length === 0) {
       return res.status(404).json({
         success: false,
@@ -345,12 +328,12 @@ LIMIT 1;
       });
     }
 
-
     /* =========================
-       SUCCESS
-       ========================= */
+       SUCCESS RESPONSE
+    ========================= */
     return res.status(200).json({
       success: true,
+      message: "Course fetched successfully",
       data: result.rows[0],
     });
 
@@ -364,6 +347,8 @@ LIMIT 1;
     });
   }
 };
+
+
 const updateCourse = async (req, res) => {
   try {
     const { uuid } = req.params;
@@ -637,12 +622,9 @@ const SPECIALIZATIONS_LATERAL = `
         json_build_object(
           'uuid', cf.uuid,
           'feeStructureType', cf.fee_structure_type,
-          'totalPeriods', cf.total_periods,
-          'periodNumber', cf.period_number,
-          'periodLabel', cf.period_label,
           'amount', cf.amount,
           'currency', cf.currency
-        ) ORDER BY cf.period_number ASC, cf.id ASC
+        ) ORDER BY cf.created_at ASC, cf.id ASC
       ) AS fees
       FROM course_fees cf
       WHERE cf.specialization_id = s.uuid
