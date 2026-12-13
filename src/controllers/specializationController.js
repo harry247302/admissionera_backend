@@ -247,11 +247,44 @@ const updateSpecialization = async (req, res) => {
   }
 };
 
-const getByIdSpecialization = async (req,res)=>{
+const getByIdSpecialization = async (req, res) => {
   try {
     const { uuid } = req.params;
+
     const result = await pool.query(
-      `SELECT * FROM specializations WHERE uuid = $1 AND is_deleted = FALSE`,
+      `SELECT
+         s.*,
+
+         COALESCE((
+           SELECT jsonb_agg(to_jsonb(p) ORDER BY p.sort_order, p.created_at)
+           FROM specialization_content_paragraphs p
+           WHERE p.specialization_uuid = s.uuid
+         ), '[]'::jsonb) AS paragraphs,
+
+         COALESCE((
+           SELECT jsonb_agg(
+             to_jsonb(t) || jsonb_build_object(
+               'rows', COALESCE((
+                 SELECT jsonb_agg(to_jsonb(r) ORDER BY r.sort_order, r.created_at)
+                 FROM specialization_content_rows r
+                 WHERE r.table_id = t.id
+               ), '[]'::jsonb)
+             )
+             ORDER BY t.sort_order, t.created_at
+           )
+           FROM specialization_content_tables t
+           WHERE t.specialization_uuid = s.uuid
+         ), '[]'::jsonb) AS tables,
+
+         COALESCE((
+           SELECT jsonb_agg(DISTINCT jsonb_build_object('uuid', u.uuid, 'name', u.name))
+           FROM course_fees cf
+           JOIN universities u ON u.uuid = cf.university_id
+           WHERE cf.specialization_id = s.uuid
+         ), '[]'::jsonb) AS universities
+
+       FROM specializations s
+       WHERE s.uuid = $1 AND s.is_deleted = FALSE`,
       [uuid]
     );
 
@@ -271,9 +304,12 @@ const getByIdSpecialization = async (req,res)=>{
     return res.status(500).json({
       success: false,
       message: 'Failed to get specialization by id',
+      error: error.message, // remove in production
     });
   }
-}
+};
+
+
 const deleteSpecialization = async (req, res) => {
   const { uuid } = req.params;
 
