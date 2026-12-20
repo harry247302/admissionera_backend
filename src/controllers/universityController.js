@@ -833,53 +833,69 @@ LIMIT 1;
 
 
 
+
 const getUniversities = async (req, res) => {
   try {
     const { search = '', page = 1, limit = 50 } = req.query;
+
     const pageNum = Math.max(1, Number(page) || 1);
     const pageSize = Math.max(1, Number(limit) || 50);
     const offset = (pageNum - 1) * pageSize;
+
     const params = [];
     let where = 'WHERE u.is_deleted = false';
 
     if (search) {
       params.push(`%${search}%`);
-      where += ` AND (u.name ILIKE $1 OR COALESCE(u.short_name, '') ILIKE $1 OR COALESCE(u.location, '') ILIKE $1)`;
+      where += ` AND (
+        u.name ILIKE $1
+        OR COALESCE(u.short_name, '') ILIKE $1
+        OR COALESCE(u.location, '') ILIKE $1
+      )`;
     }
 
+    // Total universities
     const countResult = await pool.query(
-      `SELECT COUNT(*)::int AS total FROM universities u ${where}`,
+      `SELECT COUNT(*)::int AS total
+       FROM universities u
+       ${where}`,
       params
     );
+
     const total = countResult.rows[0].total;
 
     const listParams = [...params, pageSize, offset];
     const limitIdx = params.length + 1;
     const offsetIdx = params.length + 2;
 
+    // University list with total course fees records
     const result = await pool.query(
-      `SELECT u.*, COALESCE(cc.course_count, 0)::int AS course_count
+      `SELECT
+          u.uuid,
+          u.name AS title,
+          u.logo,
+          COALESCE(cf.total_fees, 0)::int AS total
        FROM universities u
+
        LEFT JOIN (
-         SELECT uc.university_uuid, COUNT(DISTINCT uc.course_uuid)::int AS course_count
-         FROM university_courses uc
-         INNER JOIN courses c
-           ON c.uuid = uc.course_uuid
-          AND c.is_deleted = false
-         GROUP BY uc.university_uuid
-       ) cc ON cc.university_uuid = u.uuid
+          SELECT
+              university_id,
+              COUNT(*) AS total_fees
+          FROM course_fees
+          GROUP BY university_id
+       ) cf ON cf.university_id = u.uuid
+
        ${where}
+
        ORDER BY u.created_at DESC
-       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+       LIMIT $${limitIdx}
+       OFFSET $${offsetIdx}`,
       listParams
     );
 
-    const universities = result.rows.map(mapUniversity);
-
     return res.json({
       success: true,
-      universities,
-      data: universities,
+      universities: result.rows,
       pagination: {
         total,
         page: pageNum,
@@ -887,14 +903,17 @@ const getUniversities = async (req, res) => {
         pages: Math.max(1, Math.ceil(total / pageSize)),
       },
     });
+
   } catch (error) {
     console.error('Get universities error:', error);
+
     return res.status(500).json({
       success: false,
       message: 'Failed to fetch universities',
     });
   }
 };
+
 
 const deleteUniversity = async (req, res) => {
   try {
